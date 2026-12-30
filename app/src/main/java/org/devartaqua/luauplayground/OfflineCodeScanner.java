@@ -18,7 +18,7 @@ import java.io.InputStream;
 
 final class OfflineCodeScanner {
     private static final String LANGUAGE = "eng";
-    private static final int OCR_ENGINE_LSTM_ONLY = 1;
+    private static final long TRAINED_DATA_BYTES = 23466654L;
 
     static ScanResult scan(Context context, Bitmap source, Rect crop, float rotationDegrees)
             throws IOException {
@@ -31,7 +31,7 @@ final class OfflineCodeScanner {
             throw new IOException("Could not create the offline OCR directory.");
         }
         File trainedData = new File(tessDir, LANGUAGE + ".traineddata");
-        if (!trainedData.exists() || trainedData.length() < 1024 * 1024) {
+        if (!trainedData.exists() || trainedData.length() != TRAINED_DATA_BYTES) {
             if (trainedData.exists()) {
                 trainedData.delete();
             }
@@ -50,8 +50,7 @@ final class OfflineCodeScanner {
         Bitmap prepared = prepareForCodeRecognition(rotated);
         TessBaseAPI api = new TessBaseAPI();
         try {
-            if (!api.init(context.getFilesDir().getAbsolutePath(), LANGUAGE,
-                    OCR_ENGINE_LSTM_ONLY)) {
+            if (!api.init(context.getFilesDir().getAbsolutePath(), LANGUAGE)) {
                 throw new IOException("The bundled offline OCR model could not be initialized.");
             }
             api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);

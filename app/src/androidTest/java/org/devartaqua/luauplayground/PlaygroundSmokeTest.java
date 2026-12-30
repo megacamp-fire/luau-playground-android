@@ -286,7 +286,7 @@ public final class PlaygroundSmokeTest {
             projects.createFile("Helper");
             projects.saveActiveScript("return { value = 42 }");
             projects.activateFile("Main");
-            assertEquals("main", projects.getActiveScript());
+            assertEquals("print('main')", projects.getActiveScript());
 
             ProjectStore restored = new ProjectStore(context, "");
             assertTrue(restored.fileNames().contains("Helper"));
