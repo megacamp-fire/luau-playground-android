@@ -1,7 +1,11 @@
 package org.devartaqua.luauplayground;
 
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.SystemClock;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -18,6 +22,8 @@ import org.junit.runner.RunWith;
 
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
@@ -266,5 +272,63 @@ public final class PlaygroundSmokeTest {
         assertEquals("first", history.undo());
         assertEquals("replacement", history.redo());
         assertNull(history.redo());
+    }
+
+    @Test
+    public void testProjectFilesPersistAndSwitch() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        SharedPreferences preferences = context.getSharedPreferences("playground",
+                Context.MODE_PRIVATE);
+        Map<String, ?> saved = preferences.getAll();
+        preferences.edit().clear().commit();
+        try {
+            ProjectStore projects = new ProjectStore(context, "print('main')");
+            projects.createFile("Helper");
+            projects.saveActiveScript("return { value = 42 }");
+            projects.activateFile("Main");
+            assertEquals("main", projects.getActiveScript());
+
+            ProjectStore restored = new ProjectStore(context, "");
+            assertTrue(restored.fileNames().contains("Helper"));
+            restored.activateFile("Helper");
+            assertEquals("return { value = 42 }", restored.getActiveScript());
+        } finally {
+            SharedPreferences.Editor restore = preferences.edit().clear();
+            for (Map.Entry<String, ?> entry : saved.entrySet()) {
+                Object value = entry.getValue();
+                if (value instanceof String) restore.putString(entry.getKey(), (String) value);
+                else if (value instanceof Boolean) restore.putBoolean(entry.getKey(), (Boolean) value);
+                else if (value instanceof Integer) restore.putInt(entry.getKey(), (Integer) value);
+                else if (value instanceof Long) restore.putLong(entry.getKey(), (Long) value);
+                else if (value instanceof Float) restore.putFloat(entry.getKey(), (Float) value);
+                else if (value instanceof Set) {
+                    @SuppressWarnings("unchecked")
+                    Set<String> strings = (Set<String>) value;
+                    restore.putStringSet(entry.getKey(), strings);
+                }
+            }
+            restore.commit();
+        }
+    }
+
+    @Test
+    public void testBundledOfflineOcrModelInitializesAndRecognizesText() throws Exception {
+        Bitmap image = Bitmap.createBitmap(1200, 360, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(image);
+        canvas.drawColor(Color.WHITE);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(Color.BLACK);
+        paint.setTextSize(64);
+        canvas.drawText("local value = 42", 48, 150, paint);
+        try {
+            OfflineCodeScanner.ScanResult result = OfflineCodeScanner.scan(
+                    InstrumentationRegistry.getInstrumentation().getTargetContext(),
+                    image, null, 0f);
+            assertTrue("Offline OCR returned no recognized text", !result.text.trim().isEmpty());
+            assertTrue("OCR confidence should be in range",
+                    result.confidence >= 0 && result.confidence <= 100);
+        } finally {
+            image.recycle();
+        }
     }
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace playground
@@ -22,5 +23,6 @@ struct RunResult
 };
 
 RunResult runSource(const char* source, size_t sourceLength,
-        const std::vector<int>& breakpoints = {});
+        const std::vector<int>& breakpoints = {},
+        const std::vector<std::pair<std::string, std::string>>& modules = {});
 }

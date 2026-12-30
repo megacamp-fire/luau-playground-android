@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <map>
+#include <set>
 #include <sstream>
 #include <utility>
 
@@ -26,6 +28,11 @@ struct RunContext
     std::string output;
     std::vector<int> instances;
     std::vector<int> breakpoints;
+    std::vector<std::pair<std::string, std::string>> modules;
+    std::map<std::string, int> moduleReferences;
+    std::set<std::string> loadedModules;
+    std::set<std::string> loadingModules;
+    std::vector<int> heartbeatCallbacks;
     int workspaceRef = LUA_NOREF;
     int breakpointLine = 0;
     std::chrono::steady_clock::time_point deadline;
@@ -69,6 +76,160 @@ void appendOutput(RunContext& context, const char* text, size_t length)
     context.output.append(text, appendLength);
     if (appendLength < length && context.output.size() + 20 <= kMaxOutputBytes)
         context.output.append("\n[output truncated]");
+}
+
+int connectHeartbeat(lua_State* state)
+{
+    auto* context = static_cast<RunContext*>(lua_touserdata(state, lua_upvalueindex(1)));
+    luaL_checktype(state, 2, LUA_TFUNCTION);
+    lua_pushvalue(state, 2);
+    context->heartbeatCallbacks.push_back(lua_ref(state, -1));
+    lua_newtable(state);
+    lua_pushboolean(state, 1);
+    lua_setfield(state, -2, "Connected");
+    return 1;
+}
+
+int waitHeartbeat(lua_State* state)
+{
+    lua_pushnumber(state, 1.0 / 60.0);
+    return 1;
+}
+
+int runServiceIsRunning(lua_State* state)
+{
+    lua_pushboolean(state, 1);
+    return 1;
+}
+
+int runServiceIsServer(lua_State* state)
+{
+    lua_pushboolean(state, 1);
+    return 1;
+}
+
+int runServiceIsClient(lua_State* state)
+{
+    lua_pushboolean(state, 0);
+    return 1;
+}
+
+int runServiceIsStudio(lua_State* state)
+{
+    lua_pushboolean(state, 1);
+    return 1;
+}
+
+int playTween(lua_State* state)
+{
+    lua_pushnil(state);
+    while (lua_next(state, lua_upvalueindex(2)) != 0)
+    {
+        if (lua_type(state, -2) == LUA_TSTRING)
+        {
+            const char* property = lua_tostring(state, -2);
+            lua_pushvalue(state, -1);
+            lua_setfield(state, lua_upvalueindex(1), property);
+        }
+        lua_pop(state, 1);
+    }
+    return 0;
+}
+
+int createTween(lua_State* state)
+{
+    luaL_checktype(state, 2, LUA_TTABLE);
+    luaL_checktype(state, 4, LUA_TTABLE);
+    lua_newtable(state);
+    lua_pushvalue(state, 2);
+    lua_pushvalue(state, 4);
+    lua_pushcclosure(state, playTween, "Tween.Play", 2);
+    lua_setfield(state, -2, "Play");
+    return 1;
+}
+
+int tweenInfoNew(lua_State* state)
+{
+    lua_newtable(state);
+    lua_pushnumber(state, luaL_optnumber(state, 1, 1));
+    lua_setfield(state, -2, "Time");
+    return 1;
+}
+
+void fireHeartbeat(RunContext& context, lua_State* state)
+{
+    for (int reference : context.heartbeatCallbacks)
+    {
+        const int base = lua_gettop(state);
+        lua_getref(state, reference);
+        lua_pushnumber(state, 1.0 / 60.0);
+        if (lua_pcall(state, 1, 0, 0) != 0)
+        {
+            const char* error = lua_tostring(state, -1);
+            appendOutput(context, "Heartbeat: ", 11);
+            appendOutput(context, error ? error : "callback failed",
+                    error ? std::strlen(error) : 14);
+            appendOutput(context, "\n", 1);
+        }
+        lua_settop(state, base);
+    }
+}
+
+int requireModule(lua_State* state)
+{
+    auto* context = static_cast<RunContext*>(lua_touserdata(state, lua_upvalueindex(1)));
+    const char* requested = luaL_checkstring(state, 1);
+    const std::string name(requested);
+    auto cached = context->moduleReferences.find(name);
+    if (context->loadedModules.count(name) != 0 && cached != context->moduleReferences.end())
+    {
+        lua_getref(state, cached->second);
+        return 1;
+    }
+
+    auto module = std::find_if(context->modules.begin(), context->modules.end(),
+            [&name](const auto& entry) { return entry.first == name; });
+    if (module == context->modules.end())
+    {
+        luaL_error(state, "module '%s' was not found in this project", requested);
+        return 0;
+    }
+    if (context->loadingModules.count(name) != 0)
+    {
+        luaL_error(state, "cyclic local module dependency: %s", requested);
+        return 0;
+    }
+
+    context->loadingModules.insert(name);
+    size_t bytecodeLength = 0;
+    lua_CompileOptions options{};
+    options.optimizationLevel = 0;
+    options.debugLevel = 2;
+    char* bytecode = luau_compile(module->second.data(), module->second.size(),
+            &options, &bytecodeLength);
+    if (!bytecode)
+    {
+        context->loadingModules.erase(name);
+        luaL_error(state, "could not compile local module '%s'", requested);
+        return 0;
+    }
+    const std::string chunkName = "=" + name;
+    int status = luau_load(state, chunkName.c_str(), bytecode, bytecodeLength, 0);
+    std::free(bytecode);
+    if (status == 0)
+    {
+        status = lua_pcall(state, 0, 1, 0);
+    }
+    context->loadingModules.erase(name);
+    if (status != 0)
+    {
+        lua_error(state);
+        return 0;
+    }
+    lua_pushvalue(state, -1);
+    context->moduleReferences[name] = lua_ref(state, -1);
+    context->loadedModules.insert(name);
+    return 1;
 }
 
 int printFunction(lua_State* state)
@@ -768,7 +929,8 @@ void breakpointCallback(lua_State* state, lua_Debug* debug)
 }
 
 RunResult runSource(const char* source, size_t sourceLength,
-        const std::vector<int>& breakpoints)
+        const std::vector<int>& breakpoints,
+        const std::vector<std::pair<std::string, std::string>>& modules)
 {
     RunResult result;
     if (sourceLength > kMaxSourceBytes)
@@ -780,6 +942,7 @@ RunResult runSource(const char* source, size_t sourceLength,
     MemoryBudget memoryBudget;
     RunContext context;
     context.breakpoints = breakpoints;
+    context.modules = modules;
     context.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(kMaxRunSeconds);
     lua_State* state = lua_newstate(limitedAllocator, &memoryBudget);
     if (!state)
@@ -791,6 +954,8 @@ RunResult runSource(const char* source, size_t sourceLength,
     luaL_openlibs(state);
     pushClosure(state, "print", printFunction, &context);
     lua_setglobal(state, "print");
+    pushClosure(state, "require", requireModule, &context);
+    lua_setglobal(state, "require");
 
     lua_newtable(state);
     lua_pushvalue(state, -1);
@@ -802,6 +967,29 @@ RunResult runSource(const char* source, size_t sourceLength,
     lua_newtable(state);
     setTableClosure(state, "new", instanceNew, &context);
     lua_setglobal(state, "Instance");
+
+    lua_newtable(state);
+    setTableClosure(state, "IsRunning", runServiceIsRunning, nullptr);
+    setTableClosure(state, "IsServer", runServiceIsServer, nullptr);
+    setTableClosure(state, "IsClient", runServiceIsClient, nullptr);
+    setTableClosure(state, "IsStudio", runServiceIsStudio, nullptr);
+    lua_newtable(state);
+    setTableClosure(state, "Connect", connectHeartbeat, &context);
+    setTableClosure(state, "Wait", waitHeartbeat, nullptr);
+    lua_pushvalue(state, -1);
+    lua_setfield(state, -3, "Heartbeat");
+    lua_pushvalue(state, -1);
+    lua_setfield(state, -3, "Stepped");
+    lua_setfield(state, -2, "RenderStepped");
+    lua_setglobal(state, "RunService");
+
+    lua_newtable(state);
+    setTableClosure(state, "Create", createTween, nullptr);
+    lua_setglobal(state, "TweenService");
+
+    lua_newtable(state);
+    setTableClosure(state, "new", tweenInfoNew, nullptr);
+    lua_setglobal(state, "TweenInfo");
 
     luaL_newmetatable(state, "Playground.Vector3");
     setTableClosure(state, "__index", vectorIndex, nullptr);
@@ -847,7 +1035,6 @@ RunResult runSource(const char* source, size_t sourceLength,
     removeGlobal(state, "dofile");
     removeGlobal(state, "loadfile");
     removeGlobal(state, "os");
-    removeGlobal(state, "require");
 
     luaL_sandbox(state);
     lua_callbacks(state)->userdata = &context;
@@ -879,6 +1066,8 @@ RunResult runSource(const char* source, size_t sourceLength,
     int status = loadStatus;
     if (status == 0)
         status = lua_pcall(state, 0, 0, 0);
+    if (status == 0)
+        fireHeartbeat(context, state);
 
     if (status != 0)
     {

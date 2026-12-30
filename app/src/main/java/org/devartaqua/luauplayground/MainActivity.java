@@ -8,6 +8,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
@@ -24,6 +27,7 @@ import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.InputMethodManager;
@@ -52,6 +56,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -75,8 +81,11 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_SCAN_GALLERY = 105;
     private static final int REQUEST_CAMERA_PERMISSION = 106;
     private static final int MAX_IMPORT_BYTES = 256 * 1024;
+    private static final int MAX_PROJECT_BYTES = 1024 * 1024;
     private static final int MAX_SCAN_IMAGE_BYTES = 20 * 1024 * 1024;
     private static final String STATE_SCAN_CAMERA_URI = "scan_camera_uri";
+    private static final String PREF_EDITOR_SIZE = "editor_text_size";
+    private static final String PREF_HIGH_CONTRAST = "editor_high_contrast";
     private static final String DEFAULT_SOURCE =
             "local left = Instance.new(\"Part\")\n"
                     + "left.Name = \"Green block\"\n"
@@ -94,7 +103,7 @@ public final class MainActivity extends Activity {
                     + "\n"
                     + "print(\"Parts in preview:\", #workspace:GetChildren())\n";
     private static final String[] EXAMPLE_NAMES = {
-            "Colored blocks", "Vector3 math", "Nested parts"
+            "Colored blocks", "Vector3 math", "Nested parts", "Tween and heartbeat"
     };
     private static final String[] EXAMPLE_SCRIPTS = {
             DEFAULT_SOURCE,
@@ -112,19 +121,33 @@ public final class MainActivity extends Activity {
                     + "    part.Color = Color3.fromRGB(i * 70, 180, 240)\n"
                     + "    part.Parent = folder\n"
                     + "end\n"
-                    + "print(\"Descendants:\", #workspace:GetDescendants())\n"
+                    + "print(\"Descendants:\", #workspace:GetDescendants())\n",
+            "local part = Instance.new(\"Part\", workspace)\n"
+                    + "local tween = TweenService:Create(part, TweenInfo.new(1), {\n"
+                    + "    Position = Vector3.new(4, 2, 1)\n"
+                    + "})\n"
+                    + "tween:Play()\n"
+                    + "RunService.Heartbeat:Connect(function(deltaTime)\n"
+                    + "    print(\"Simulated heartbeat:\", deltaTime)\n"
+                    + "end)\n"
     };
     private static final String[] COMPLETIONS = {
             "Instance.new(\"Part\")", "Vector3.new(x, y, z)", "CFrame.new(x, y, z)",
             "CFrame.Angles(rx, ry, rz)", "Color3.fromRGB(r, g, b)", "workspace:GetChildren()",
             "workspace:GetDescendants()", "part.Parent = workspace", "part.Position",
             "part.Size", "part.Color", "part:Destroy()", "print()", "local", "function",
-            "for i = 1, 3 do\n    \nend"
+            "for i = 1, 3 do\n    \nend",
+            "TweenService:Create(part, TweenInfo.new(1), {Position = Vector3.new(0, 0, 0)})",
+            "RunService.Heartbeat:Connect(function(deltaTime)\n    \nend)",
+            "require(\"Module\")"
     };
     private static final String[] LIVE_SUGGESTIONS = {
             "table", "tonumber", "tostring", "true", "type", "typeof", "Instance.new(\"Part\")",
             "Vector3.new(x, y, z)", "CFrame.new(x, y, z)", "Color3.fromRGB(r, g, b)",
-            "workspace:GetChildren()", "workspace:GetDescendants()", "print()"
+            "workspace:GetChildren()", "workspace:GetDescendants()", "print()",
+            "TweenService:Create(part, TweenInfo.new(1), {})",
+            "RunService.Heartbeat:Connect(function(deltaTime) end)",
+            "require(\"Module\")"
     };
 
     private final ExecutorService runner = Executors.newSingleThreadExecutor();
@@ -134,12 +157,14 @@ public final class MainActivity extends Activity {
     private LineNumberEditText sourceEditor;
     private TextView lineNumbers;
     private TextView projectTitle;
+    private TextView editorLabel;
     private TextView outputView;
     private TextView inspectorView;
     private LinearLayout suggestionsRow;
     private CubeSurfaceView cubeView;
     private Button runButton;
     private boolean loadingProject;
+    private int diagnosticLine = -1;
     private UndoHistory undoHistory;
     private String beforeEdit;
     private int pausedLine;
@@ -185,6 +210,7 @@ public final class MainActivity extends Activity {
         undoHistory = new UndoHistory(projects.getActiveScript());
         pendingRecovery = projects.recoverableDraft();
         buildInterface();
+        restoreSceneCamera();
         if (pendingRecovery != null) {
             showRecoveryPrompt();
         }
@@ -250,7 +276,7 @@ public final class MainActivity extends Activity {
         LinearLayout previewPanel = createPanel();
         LinearLayout editorLabelRow = new LinearLayout(this);
         editorLabelRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView editorLabel = sectionLabel("SCRIPT");
+        editorLabel = sectionLabel("SCRIPT · " + projects.getActiveFile());
         editorLabelRow.addView(editorLabel, new LinearLayout.LayoutParams(0, dp(32), 1));
         Button undoButton = smallButton("Undo");
         undoButton.setOnClickListener(view -> {
@@ -326,6 +352,7 @@ public final class MainActivity extends Activity {
 
             @Override
             public void onTextChanged(CharSequence text, int start, int before, int count) {
+                diagnosticLine = -1;
                 updateLineNumbers();
                 updateLiveSuggestions(text, sourceEditor.getSelectionStart());
                 if (!loadingProject) {
@@ -339,7 +366,7 @@ public final class MainActivity extends Activity {
 
             @Override
             public void afterTextChanged(Editable editable) {
-                SyntaxHighlighter.apply(sourceEditor);
+                SyntaxHighlighter.apply(sourceEditor, diagnosticLine);
             }
         });
         editorRow.addView(sourceEditor, new LinearLayout.LayoutParams(0,
@@ -349,7 +376,8 @@ public final class MainActivity extends Activity {
         editorPanel.addView(suggestionsScroll, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(36)));
         updateLineNumbers();
-        SyntaxHighlighter.apply(sourceEditor);
+        SyntaxHighlighter.apply(sourceEditor, diagnosticLine);
+        applyEditorAppearance();
 
         LinearLayout outputLabelRow = new LinearLayout(this);
         outputLabelRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -515,11 +543,39 @@ public final class MainActivity extends Activity {
         projectTitle.setText(projects.getActiveName() + "  ▾");
     }
 
+    private void updateFileLabel() {
+        if (editorLabel != null) {
+            editorLabel.setText("SCRIPT · "
+                    + projects.getActiveFile().toUpperCase(java.util.Locale.US));
+        }
+    }
+
     private void saveCurrentScript() {
         if (sourceEditor != null) {
             handler.removeCallbacks(savePendingScript);
             projects.saveActiveScript(sourceEditor.getText().toString());
             projects.clearRecoveryDraft();
+        }
+
+        private void restoreSceneCamera() {
+            android.content.SharedPreferences prefs = getSharedPreferences("scene_camera",
+                    MODE_PRIVATE);
+            float[] state = new float[6];
+            String[] keys = {"yaw", "pitch", "distance", "target_x", "target_y", "target_z"};
+            for (int index = 0; index < keys.length; index++) {
+                state[index] = prefs.getFloat(keys[index],
+                        new float[]{0.72f, 0.58f, 12f, 0f, 0f, 0f}[index]);
+            }
+            cubeView.setCameraState(state);
+        }
+
+        private void saveSceneCamera() {
+            if (cubeView == null) return;
+            float[] state = cubeView.getCameraState();
+            getSharedPreferences("scene_camera", MODE_PRIVATE).edit()
+                    .putFloat("yaw", state[0]).putFloat("pitch", state[1])
+                    .putFloat("distance", state[2]).putFloat("target_x", state[3])
+                    .putFloat("target_y", state[4]).putFloat("target_z", state[5]).apply();
         }
     }
 
@@ -532,6 +588,7 @@ public final class MainActivity extends Activity {
     private void displayActiveProject() {
         handler.removeCallbacks(commitHistory);
         beforeEdit = null;
+        diagnosticLine = -1;
         loadingProject = true;
         sourceEditor.setText(projects.getActiveScript());
         sourceEditor.setSelection(sourceEditor.length());
@@ -541,12 +598,17 @@ public final class MainActivity extends Activity {
         pausedLine = 0;
         updateLineNumbers();
         updateProjectTitle();
+        updateFileLabel();
         cubeView.setParts(new float[0]);
         outputView.setText("Loaded " + projects.getActiveName() + ". Tap Run to preview it.");
     }
 
     private void showProjectsMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Project files…").setOnMenuItemClickListener(item -> {
+            showProjectFilesMenu(anchor);
+            return true;
+        });
         for (String name : projects.names()) {
             menu.getMenu().add(name).setOnMenuItemClickListener(item -> {
                 activateProject(name);
@@ -619,6 +681,49 @@ public final class MainActivity extends Activity {
             intent.setType("application/zip");
             intent.putExtra(Intent.EXTRA_TITLE, "luau-projects.zip");
             startActivityForResult(intent, REQUEST_EXPORT_BUNDLE);
+            return true;
+        });
+        menu.show();
+    }
+
+    private void showProjectFilesMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        for (String fileName : projects.fileNames()) {
+            menu.getMenu().add(fileName.equals(projects.getActiveFile())
+                    ? "✓ " + fileName : fileName).setOnMenuItemClickListener(item -> {
+                saveCurrentScript();
+                projects.activateFile(fileName);
+                displayActiveProject();
+                return true;
+            });
+        }
+        menu.getMenu().add("New module file").setOnMenuItemClickListener(item -> {
+            EditText name = new EditText(this);
+            name.setSingleLine(true);
+            name.setHint("Module name");
+            new AlertDialog.Builder(this).setTitle("New project file").setView(name)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Create", (dialog, which) -> {
+                        saveCurrentScript();
+                        projects.createFile(name.getText().toString());
+                        displayActiveProject();
+                    }).show();
+            return true;
+        });
+        menu.getMenu().add("Delete current file").setOnMenuItemClickListener(item -> {
+            if (projects.fileNames().size() == 1) {
+                Toast.makeText(this, "A project must keep at least one file.",
+                        Toast.LENGTH_SHORT).show();
+            } else {
+                new AlertDialog.Builder(this).setTitle("Delete " + projects.getActiveFile() + "?")
+                        .setMessage("This removes the file from this local project.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete", (dialog, which) -> {
+                            saveCurrentScript();
+                            projects.deleteActiveFile();
+                            displayActiveProject();
+                        }).show();
+            }
             return true;
         });
         menu.show();
@@ -726,6 +831,34 @@ public final class MainActivity extends Activity {
 
     private void showToolsMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Find / replace").setOnMenuItemClickListener(item -> {
+            showFindReplaceDialog();
+            return true;
+        });
+        menu.getMenu().add("Go to line").setOnMenuItemClickListener(item -> {
+            showGoToLineDialog();
+            return true;
+        });
+        menu.getMenu().add("Function outline").setOnMenuItemClickListener(item -> {
+            showFunctionOutline(anchor);
+            return true;
+        });
+        menu.getMenu().add("Offline API reference").setOnMenuItemClickListener(item -> {
+            showApiReferenceDialog();
+            return true;
+        });
+        menu.getMenu().add("Code snippets").setOnMenuItemClickListener(item -> {
+            showSnippetsMenu(anchor);
+            return true;
+        });
+        menu.getMenu().add("Editor appearance").setOnMenuItemClickListener(item -> {
+            showEditorAppearanceDialog();
+            return true;
+        });
+        menu.getMenu().add("Project files…").setOnMenuItemClickListener(item -> {
+            showProjectFilesMenu(anchor);
+            return true;
+        });
         menu.getMenu().add("Scan handwritten code").setOnMenuItemClickListener(item -> {
             showScanMenu(anchor);
             return true;
@@ -747,6 +880,373 @@ public final class MainActivity extends Activity {
             return true;
         });
         menu.show();
+    }
+
+    private void showFindReplaceDialog() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(18), dp(8), dp(18), dp(4));
+        EditText query = new EditText(this);
+        query.setSingleLine(true);
+        query.setHint("Find");
+        form.addView(query);
+        EditText replacement = new EditText(this);
+        replacement.setSingleLine(true);
+        replacement.setHint("Replace with");
+        form.addView(replacement);
+        LinearLayout actions = new LinearLayout(this);
+        actions.setGravity(Gravity.CENTER);
+        Button next = smallButton("Next");
+        Button replace = smallButton("Replace");
+        Button all = smallButton("Replace all");
+        actions.addView(next);
+        actions.addView(replace);
+        actions.addView(all);
+        form.addView(actions);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Find / replace").setView(form)
+                .setNegativeButton("Close", null).create();
+        next.setOnClickListener(view -> selectNextMatch(query.getText().toString()));
+        replace.setOnClickListener(view -> {
+            String find = query.getText().toString();
+            int start = sourceEditor.getSelectionStart();
+            int end = sourceEditor.getSelectionEnd();
+            if (find.isEmpty() || start < 0 || end <= start
+                    || !sourceEditor.getText().subSequence(start, end).toString().equals(find)) {
+                selectNextMatch(find);
+                return;
+            }
+            String value = replacement.getText().toString();
+            sourceEditor.getText().replace(start, end, value);
+            sourceEditor.setSelection(start + value.length());
+            selectNextMatch(find);
+        });
+        all.setOnClickListener(view -> {
+            String find = query.getText().toString();
+            if (find.isEmpty()) return;
+            String source = sourceEditor.getText().toString();
+            int occurrences = 0;
+            int cursor = 0;
+            while ((cursor = source.indexOf(find, cursor)) >= 0) {
+                occurrences++;
+                cursor += find.length();
+            }
+            if (occurrences == 0) {
+                Toast.makeText(this, "No matches found.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            loadingProject = true;
+            String changed = source.replace(find, replacement.getText().toString());
+            sourceEditor.setText(changed);
+            sourceEditor.setSelection(0);
+            loadingProject = false;
+            saveCurrentScript();
+            undoHistory.reset(changed);
+            Toast.makeText(this, "Replaced " + occurrences + " matches.",
+                    Toast.LENGTH_SHORT).show();
+        });
+        dialog.show();
+        query.requestFocus();
+    }
+
+    private void selectNextMatch(String query) {
+        if (query == null || query.isEmpty()) {
+            Toast.makeText(this, "Enter text to find.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String source = sourceEditor.getText().toString();
+        int from = Math.max(0, sourceEditor.getSelectionEnd());
+        int found = source.toLowerCase(java.util.Locale.US)
+                .indexOf(query.toLowerCase(java.util.Locale.US), from);
+        if (found < 0) {
+            found = source.toLowerCase(java.util.Locale.US)
+                    .indexOf(query.toLowerCase(java.util.Locale.US));
+        }
+        if (found < 0) {
+            Toast.makeText(this, "No matches found.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        sourceEditor.requestFocus();
+        sourceEditor.setSelection(found, found + query.length());
+        android.text.Layout layout = sourceEditor.getLayout();
+        if (layout != null) {
+            sourceEditor.scrollTo(0, layout.getLineTop(layout.getLineForOffset(found)));
+        }
+    }
+
+    private void showGoToLineDialog() {
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setHint("Line 1–" + sourceEditor.getLineCount());
+        new AlertDialog.Builder(this).setTitle("Go to line").setView(input)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Go", (dialog, which) -> {
+                    try {
+                        int requested = Integer.parseInt(input.getText().toString());
+                        int line = Math.max(1, Math.min(requested, sourceEditor.getLineCount()));
+                        int offset = sourceEditor.getLayout() == null ? 0
+                                : sourceEditor.getLayout().getLineStart(line - 1);
+                        sourceEditor.requestFocus();
+                        sourceEditor.setSelection(offset);
+                        if (sourceEditor.getLayout() != null) {
+                            sourceEditor.scrollTo(0,
+                                    sourceEditor.getLayout().getLineTop(line - 1));
+                        }
+                    } catch (NumberFormatException error) {
+                        Toast.makeText(this, "Enter a valid line number.",
+                                Toast.LENGTH_SHORT).show();
+                    }
+                }).show();
+    }
+
+    private void showFunctionOutline(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        String[] lines = sourceEditor.getText().toString().split("\n", -1);
+        int found = 0;
+        for (int index = 0; index < lines.length; index++) {
+            String line = lines[index].trim();
+            if (line.matches("(?i)^(local\\s+)?function\\s+[A-Za-z_][A-Za-z0-9_.:]*.*")
+                    || line.matches("^[A-Za-z_][A-Za-z0-9_.:]*\\s*=\\s*function\\s*\\(.*")) {
+                int lineNumber = index + 1;
+                String label = line.replaceFirst("\\s*\\(.*$", "");
+                menu.getMenu().add(lineNumber + "  " + label).setOnMenuItemClickListener(item -> {
+                    jumpToLine(lineNumber);
+                    return true;
+                });
+                found++;
+            }
+        }
+        if (found == 0) {
+            menu.getMenu().add("No functions found").setEnabled(false);
+        }
+        menu.show();
+    }
+
+    private void jumpToLine(int line) {
+        int safeLine = Math.max(1, Math.min(line, sourceEditor.getLineCount()));
+        int offset = sourceEditor.getLayout() == null ? 0
+                : sourceEditor.getLayout().getLineStart(safeLine - 1);
+        sourceEditor.requestFocus();
+        sourceEditor.setSelection(offset);
+        if (sourceEditor.getLayout() != null) {
+            sourceEditor.scrollTo(0, sourceEditor.getLayout().getLineTop(safeLine - 1));
+        }
+    }
+
+    private void showApiReferenceDialog() {
+        final String[] reference = {
+                "Vector3 — new(x, y, z), zero, one, xAxis, yAxis, zAxis, Magnitude, Unit",
+                "CFrame — new(x, y, z), Angles(rx, ry, rz), fromOrientation",
+                "Color3 — new(r, g, b), fromRGB(r, g, b)",
+                "Instance — new(className), IsA(className), Destroy()",
+                "Instance tree — Parent, GetChildren(), GetDescendants()",
+                "BasePart — Name, Position, Size, Color, Orientation, Shape",
+                "workspace — GetChildren(), GetDescendants()",
+                "print(...) — writes to the local output panel",
+                "require(\"Module\") — load a named project file once and cache its return value",
+                "TweenService:Create(instance, info, goals) — Play applies goal properties immediately",
+                "RunService.Heartbeat:Connect(callback) — one simulated heartbeat after script execution",
+                "TweenInfo.new(seconds) — stores the requested duration for example compatibility",
+                "Debug — breakpoints, Run to breakpoint, replay-based Step",
+                "Limits — 256 KiB script, 32 MiB VM, 2 second run, 32 KiB output"
+        };
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(16), 0, dp(16), dp(8));
+        EditText filter = new EditText(this);
+        filter.setSingleLine(true);
+        filter.setHint("Search API");
+        content.addView(filter);
+        ScrollView scroll = new ScrollView(this);
+        TextView results = new TextView(this);
+        results.setTextColor(COLOR_TEXT);
+        results.setTextSize(13);
+        results.setTypeface(Typeface.MONOSPACE);
+        results.setPadding(dp(8), dp(8), dp(8), dp(8));
+        scroll.addView(results);
+        content.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(300)));
+        Runnable update = () -> {
+            String query = filter.getText().toString().toLowerCase(java.util.Locale.US);
+            StringBuilder output = new StringBuilder();
+            for (String entry : reference) {
+                if (entry.toLowerCase(java.util.Locale.US).contains(query)) {
+                    if (output.length() > 0) output.append("\n\n");
+                    output.append(entry);
+                }
+            }
+            results.setText(output.length() == 0 ? "No API entries match." : output);
+        };
+        filter.addTextChangedListener(simpleWatcher(update));
+        update.run();
+        new AlertDialog.Builder(this).setTitle("Offline API reference").setView(content)
+                .setPositiveButton("Done", null).show();
+    }
+
+    private TextWatcher simpleWatcher(Runnable action) {
+        return new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence value, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence value, int start, int before, int count) {
+                action.run();
+            }
+
+            @Override
+            public void afterTextChanged(Editable value) {
+            }
+        };
+    }
+
+    private void showEditorAppearanceDialog() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(18), dp(8), dp(18), dp(8));
+        android.widget.RadioGroup sizes = new android.widget.RadioGroup(this);
+        int[] values = {12, 14, 16, 18};
+        for (int value : values) {
+            android.widget.RadioButton option = new android.widget.RadioButton(this);
+            option.setText(value + " sp");
+            option.setTag(value);
+            option.setId(View.generateViewId());
+            sizes.addView(option);
+            if (value == (int) getSharedPreferences("editor", MODE_PRIVATE)
+                    .getInt(PREF_EDITOR_SIZE, 14)) {
+                option.setChecked(true);
+            }
+        }
+        content.addView(sizes);
+        android.widget.CheckBox contrast = new android.widget.CheckBox(this);
+        contrast.setText("High contrast text");
+        contrast.setChecked(getSharedPreferences("editor", MODE_PRIVATE)
+                .getBoolean(PREF_HIGH_CONTRAST, false));
+        content.addView(contrast);
+        new AlertDialog.Builder(this).setTitle("Editor appearance").setView(content)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Apply", (dialog, which) -> {
+                    int selected = sizes.getCheckedRadioButtonId();
+                    android.widget.RadioButton selectedButton =
+                            selected == View.NO_ID ? null : sizes.findViewById(selected);
+                    if (selectedButton == null) {
+                        Toast.makeText(this, "Select a font size.", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    getSharedPreferences("editor", MODE_PRIVATE).edit()
+                            .putInt(PREF_EDITOR_SIZE, (Integer) selectedButton.getTag())
+                            .putBoolean(PREF_HIGH_CONTRAST, contrast.isChecked()).apply();
+                    applyEditorAppearance();
+                }).show();
+    }
+
+    private void applyEditorAppearance() {
+        if (sourceEditor == null) return;
+        android.content.SharedPreferences prefs = getSharedPreferences("editor", MODE_PRIVATE);
+        sourceEditor.setTextSize(prefs.getInt(PREF_EDITOR_SIZE, 14));
+        int textColor = prefs.getBoolean(PREF_HIGH_CONTRAST, false)
+                ? Color.WHITE : COLOR_TEXT;
+        sourceEditor.setTextColor(textColor);
+        lineNumbers.setTextColor(prefs.getBoolean(PREF_HIGH_CONTRAST, false)
+                ? Color.rgb(215, 230, 240) : COLOR_MUTED);
+        SyntaxHighlighter.apply(sourceEditor, diagnosticLine);
+    }
+
+    private void showSnippetsMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        org.json.JSONObject snippets = readSnippets();
+        java.util.Iterator<String> names = snippets.keys();
+        while (names.hasNext()) {
+            String name = names.next();
+            menu.getMenu().add(name).setOnMenuItemClickListener(item -> {
+                insertTextAtCursor(snippets.optString(name, ""));
+                return true;
+            });
+        }
+        menu.getMenu().add("Add custom snippet…").setOnMenuItemClickListener(item -> {
+            promptForSnippet();
+            return true;
+        });
+        menu.getMenu().add("Manage snippets…").setOnMenuItemClickListener(item -> {
+            showSnippetManager(anchor);
+            return true;
+        });
+        menu.show();
+    }
+
+    private org.json.JSONObject readSnippets() {
+        try {
+            return new org.json.JSONObject(getSharedPreferences("editor", MODE_PRIVATE)
+                    .getString("custom_snippets", "{}"));
+        } catch (JSONException error) {
+            Toast.makeText(this, "Saved snippets could not be read.",
+                    Toast.LENGTH_SHORT).show();
+            return new org.json.JSONObject();
+        }
+    }
+
+    private void promptForSnippet() {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        EditText name = new EditText(this);
+        name.setSingleLine(true);
+        name.setHint("Snippet name");
+        form.addView(name);
+        EditText source = new EditText(this);
+        source.setGravity(Gravity.TOP | Gravity.START);
+        source.setTypeface(Typeface.MONOSPACE);
+        source.setMinHeight(dp(140));
+        source.setHint("Luau code");
+        source.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        form.addView(source);
+        new AlertDialog.Builder(this).setTitle("Add custom snippet").setView(form)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Save", (dialog, which) -> {
+                    String snippetName = name.getText().toString().trim();
+                    if (snippetName.isEmpty() || source.length() == 0) {
+                        Toast.makeText(this, "Enter a name and code.", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    org.json.JSONObject snippets = readSnippets();
+                    try {
+                        snippets.put(snippetName, source.getText().toString());
+                        getSharedPreferences("editor", MODE_PRIVATE).edit()
+                                .putString("custom_snippets", snippets.toString()).apply();
+                    } catch (JSONException error) {
+                        Toast.makeText(this, "Snippet could not be saved.",
+                                Toast.LENGTH_LONG).show();
+                    }
+                }).show();
+    }
+
+    private void showSnippetManager(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        org.json.JSONObject snippets = readSnippets();
+        java.util.Iterator<String> names = snippets.keys();
+        int count = 0;
+        while (names.hasNext()) {
+            String name = names.next();
+            count++;
+            menu.getMenu().add("Delete " + name).setOnMenuItemClickListener(item -> {
+                snippets.remove(name);
+                getSharedPreferences("editor", MODE_PRIVATE).edit()
+                        .putString("custom_snippets", snippets.toString()).apply();
+                Toast.makeText(this, "Snippet deleted.", Toast.LENGTH_SHORT).show();
+                return true;
+            });
+        }
+        if (count == 0) menu.getMenu().add("No custom snippets").setEnabled(false);
+        menu.show();
+    }
+
+    private void insertTextAtCursor(String value) {
+        int start = Math.max(0, sourceEditor.getSelectionStart());
+        int end = Math.max(start, sourceEditor.getSelectionEnd());
+        sourceEditor.getText().replace(start, end, value);
+        sourceEditor.setSelection(start + value.length());
+        sourceEditor.requestFocus();
     }
 
     private void showScanMenu(View anchor) {
@@ -813,15 +1313,78 @@ public final class MainActivity extends Activity {
                 }
                 options.inSampleSize = sample;
                 Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-                String code = OfflineCodeScanner.scan(this, bitmap);
-                if (bitmap != null) {
-                    bitmap.recycle();
+                if (bitmap == null) {
+                    throw new IOException("The selected image could not be decoded.");
                 }
-                handler.post(() -> showScannedCodeReview(code));
+                handler.post(() -> showCropPicker(bitmap));
             } catch (Exception error) {
                 handler.post(() -> Toast.makeText(this,
                         "Handwriting scan failed: " + error.getMessage(),
                         Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    private void showCropPicker(Bitmap bitmap) {
+        CropSelectionView preview = new CropSelectionView(this, bitmap);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.addView(preview, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(300)));
+        TextView angleLabel = new TextView(this);
+        angleLabel.setText("Straighten: 0°");
+        angleLabel.setTextColor(COLOR_MUTED);
+        angleLabel.setPadding(dp(16), dp(6), dp(16), 0);
+        content.addView(angleLabel);
+        android.widget.SeekBar angle = new android.widget.SeekBar(this);
+        angle.setMax(100);
+        angle.setProgress(50);
+        angle.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(android.widget.SeekBar seekBar,
+                                          int progress, boolean fromUser) {
+                angleLabel.setText("Straighten: " + Math.round((progress - 50) * 0.3f) + "°");
+            }
+
+            @Override
+            public void onStartTrackingTouch(android.widget.SeekBar seekBar) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(android.widget.SeekBar seekBar) {
+            }
+        });
+        content.addView(angle, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(42)));
+        new AlertDialog.Builder(this).setTitle("Crop code area")
+                .setMessage("Drag to crop; use the slider to straighten tilted handwriting.")
+                .setView(content)
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Full image", (dialog, which) -> {
+                    preview.markSelected();
+                    runOfflineScan(bitmap, null, (angle.getProgress() - 50) * 0.3f);
+                })
+                .setPositiveButton("Scan crop", (dialog, which) ->
+                        runOfflineScan(bitmap, preview.getCropRect(),
+                                (angle.getProgress() - 50) * 0.3f))
+                .show().setOnDismissListener(dialog -> {
+                    if (!preview.wasSelected()) bitmap.recycle();
+                });
+    }
+
+    private void runOfflineScan(Bitmap bitmap, android.graphics.Rect crop, float rotation) {
+        Toast.makeText(this, "Recognizing handwriting offline...", Toast.LENGTH_SHORT).show();
+        runner.execute(() -> {
+            try {
+                OfflineCodeScanner.ScanResult scan =
+                        OfflineCodeScanner.scan(this, bitmap, crop, rotation);
+                handler.post(() -> showScannedCodeReview(scan));
+            } catch (Exception error) {
+                handler.post(() -> Toast.makeText(this,
+                        "Handwriting scan failed: " + error.getMessage(),
+                        Toast.LENGTH_LONG).show());
+            } finally {
+                bitmap.recycle();
             }
         });
     }
@@ -839,9 +1402,9 @@ public final class MainActivity extends Activity {
         return output.toByteArray();
     }
 
-    private void showScannedCodeReview(String code) {
+    private void showScannedCodeReview(OfflineCodeScanner.ScanResult scan) {
         EditText review = new EditText(this);
-        review.setText(code);
+        review.setText(scan.text);
         review.setSelection(review.length());
         review.setTypeface(Typeface.MONOSPACE);
         review.setTextSize(13);
@@ -856,7 +1419,10 @@ public final class MainActivity extends Activity {
 
         new AlertDialog.Builder(this)
                 .setTitle("Review scanned code")
-                .setMessage("Check and edit the text before adding it to the editor.")
+                .setMessage("OCR confidence: " + scan.confidence + "%."
+                        + (scan.confidence < 65
+                        ? " Low confidence—check each line carefully." : "")
+                        + "\nCheck and edit before adding it to the editor.")
                 .setView(review)
                 .setNegativeButton("Cancel", null)
                 .setNeutralButton("Insert", (dialog, which) -> insertScannedCode(
@@ -967,6 +1533,16 @@ public final class MainActivity extends Activity {
     private void executeScript(boolean replayStep) {
         saveCurrentScript();
         final String source = sourceEditor.getText().toString();
+        final Map<String, String> modules = new LinkedHashMap<>(projects.activeFiles());
+        modules.remove(projects.getActiveFile());
+        int projectBytes = source.getBytes(StandardCharsets.UTF_8).length;
+        for (String moduleSource : modules.values()) {
+            projectBytes += moduleSource.getBytes(StandardCharsets.UTF_8).length;
+        }
+        if (projectBytes > MAX_PROJECT_BYTES) {
+            outputView.setText("Project source exceeds the 1 MiB total limit.");
+            return;
+        }
         int sourceLineCount = sourceEditor.getLineCount();
         int[] breakpointCandidates = new int[breakpoints.size()];
         int breakpointCount = 0;
@@ -988,7 +1564,7 @@ public final class MainActivity extends Activity {
         runner.execute(() -> {
             final LuauRunner.Result result;
             try {
-                result = LuauRunner.runScript(source, breakpointArray);
+                result = LuauRunner.runScript(source, breakpointArray, modules);
             } catch (UnsatisfiedLinkError | JSONException error) {
                 runOnUiThread(() -> {
                     runButton.setEnabled(true);
@@ -1014,6 +1590,7 @@ public final class MainActivity extends Activity {
     }
 
     private void navigateToErrorLine(String output) {
+        diagnosticLine = -1;
         int marker = output.indexOf("playground:");
         if (marker < 0) return;
         int start = marker + "playground:".length();
@@ -1023,6 +1600,8 @@ public final class MainActivity extends Activity {
         try {
             int line = Integer.parseInt(output.substring(start, end));
             int lineIndex = Math.max(0, Math.min(line - 1, sourceEditor.getLineCount() - 1));
+            diagnosticLine = lineIndex + 1;
+            SyntaxHighlighter.apply(sourceEditor, diagnosticLine);
             int offset = sourceEditor.getLayout() == null ? 0
                     : sourceEditor.getLayout().getLineStart(lineIndex);
             sourceEditor.requestFocus();
@@ -1195,7 +1774,8 @@ public final class MainActivity extends Activity {
     private void importBundle(android.net.Uri uri) throws IOException {
         InputStream selectedFile = getContentResolver().openInputStream(uri);
         if (selectedFile == null) throw new IOException("The selected bundle could not be opened.");
-        int imported = 0;
+        LinkedHashMap<String, LinkedHashMap<String, String>> importedProjects =
+                new LinkedHashMap<>();
         int entryCount = 0;
         int fileCount = 0;
         int totalBytes = 0;
@@ -1206,6 +1786,11 @@ public final class MainActivity extends Activity {
                     throw new IOException("A project bundle may contain at most 100 entries.");
                 }
                 String entryName = entry.getName();
+                for (String segment : entryName.split("/")) {
+                    if (segment.equals(".") || segment.equals("..")) {
+                        throw new IOException("Bundle contains an unsafe path.");
+                    }
+                }
                 if (!entry.isDirectory()) {
                     if (++fileCount > 50) {
                         throw new IOException("A project bundle may contain at most 50 files.");
@@ -1225,35 +1810,62 @@ public final class MainActivity extends Activity {
                         bytes.write(buffer, 0, count);
                     }
                     if (isScript) {
-                        int extension = basename.lastIndexOf('.');
-                        String name = extension > 0 ? basename.substring(0, extension) : basename;
-                        if (name.trim().isEmpty()) {
-                            throw new IOException("Bundle contains an unnamed script.");
+                        String[] path = entryName.split("/");
+                        String projectName;
+                        if (path.length > 1) {
+                            projectName = path[path.length - 2];
+                        } else {
+                            int extension = basename.lastIndexOf('.');
+                            projectName = extension > 0
+                                    ? basename.substring(0, extension) : basename;
                         }
-                        projects.create(name, new String(bytes.toByteArray(), StandardCharsets.UTF_8));
-                        imported++;
+                        int extension = basename.lastIndexOf('.');
+                        String fileName = extension > 0
+                                ? basename.substring(0, extension) : basename;
+                        if (projectName.trim().isEmpty() || fileName.trim().isEmpty()) {
+                            throw new IOException("Bundle contains an unnamed script or module.");
+                        }
+                        LinkedHashMap<String, String> files = importedProjects.get(projectName);
+                        if (files == null) {
+                            files = new LinkedHashMap<>();
+                            importedProjects.put(projectName, files);
+                        }
+                        if (files.containsKey(fileName)) {
+                            throw new IOException("Bundle contains duplicate file names.");
+                        }
+                        files.put(fileName, new String(bytes.toByteArray(),
+                                StandardCharsets.UTF_8));
                     }
                 }
                 zip.closeEntry();
             }
         }
-        if (imported == 0) throw new IOException("Bundle contains no .luau scripts.");
+        if (importedProjects.isEmpty()) {
+            throw new IOException("Bundle contains no .luau scripts.");
+        }
+        for (Map.Entry<String, LinkedHashMap<String, String>> project
+                : importedProjects.entrySet()) {
+            projects.createWithFiles(project.getKey(), project.getValue());
+        }
         displayActiveProject();
-        Toast.makeText(this, "Imported " + imported + " scripts", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Imported " + importedProjects.size() + " projects",
+                Toast.LENGTH_SHORT).show();
     }
 
     private void exportBundle(android.net.Uri uri) throws IOException {
         OutputStream selectedFile = getContentResolver().openOutputStream(uri);
         if (selectedFile == null) throw new IOException("The selected destination could not be opened.");
         try (ZipOutputStream zip = new ZipOutputStream(selectedFile)) {
-            int index = 1;
             for (String name : projects.names()) {
                 String safeName = name.replaceAll("[^A-Za-z0-9._-]", "_");
                 if (safeName.isEmpty()) safeName = "script";
-                zip.putNextEntry(new ZipEntry(String.format(java.util.Locale.ROOT,
-                        "%02d_%s.luau", index++, safeName)));
-                zip.write(projects.getScript(name).getBytes(StandardCharsets.UTF_8));
-                zip.closeEntry();
+                for (Map.Entry<String, String> file : projects.filesForProject(name).entrySet()) {
+                    String safeFile = file.getKey().replaceAll("[^A-Za-z0-9._-]", "_");
+                    if (safeFile.isEmpty()) safeFile = "Main";
+                    zip.putNextEntry(new ZipEntry(safeName + "/" + safeFile + ".luau"));
+                    zip.write(file.getValue().getBytes(StandardCharsets.UTF_8));
+                    zip.closeEntry();
+                }
             }
         }
         Toast.makeText(this, "Project bundle exported", Toast.LENGTH_SHORT).show();
@@ -1289,6 +1901,7 @@ public final class MainActivity extends Activity {
         super.onPause();
         handler.removeCallbacks(savePendingScript);
         saveCurrentScript();
+        saveSceneCamera();
         if (cubeView != null) {
             cubeView.onPause();
         }
@@ -1307,6 +1920,131 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(savePendingScript);
         runner.shutdownNow();
         super.onDestroy();
+    }
+
+    private final class CropSelectionView extends View {
+        private final Bitmap bitmap;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        private final RectF imageBounds = new RectF();
+        private final RectF selection = new RectF();
+        private float startX;
+        private float startY;
+        private boolean dragging;
+        private boolean selected;
+
+        CropSelectionView(Context context, Bitmap bitmap) {
+            super(context);
+            this.bitmap = bitmap;
+            setBackground(roundedBackground(COLOR_EDITOR, dp(10)));
+            setContentDescription("Drag to select the handwritten code area.");
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int width = MeasureSpec.getSize(widthMeasureSpec);
+            setMeasuredDimension(width, dp(300));
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float scale = Math.min(getWidth() / (float) bitmap.getWidth(),
+                    getHeight() / (float) bitmap.getHeight());
+            float imageWidth = bitmap.getWidth() * scale;
+            float imageHeight = bitmap.getHeight() * scale;
+            float left = (getWidth() - imageWidth) * 0.5f;
+            float top = (getHeight() - imageHeight) * 0.5f;
+            imageBounds.set(left, top, left + imageWidth, top + imageHeight);
+            canvas.drawBitmap(bitmap, null, imageBounds, paint);
+
+            if (selection.isEmpty()) {
+                selection.set(imageBounds.left + imageWidth * 0.05f,
+                        imageBounds.top + imageHeight * 0.05f,
+                        imageBounds.right - imageWidth * 0.05f,
+                        imageBounds.bottom - imageHeight * 0.05f);
+            }
+            paint.setColor(Color.argb(150, 0, 0, 0));
+            canvas.drawRect(imageBounds.left, imageBounds.top, imageBounds.right,
+                    selection.top, paint);
+            canvas.drawRect(imageBounds.left, selection.bottom, imageBounds.right,
+                    imageBounds.bottom, paint);
+            canvas.drawRect(imageBounds.left, selection.top, selection.left,
+                    selection.bottom, paint);
+            canvas.drawRect(selection.right, selection.top, imageBounds.right,
+                    selection.bottom, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(2));
+            paint.setColor(COLOR_ACCENT);
+            canvas.drawRect(selection, paint);
+            paint.setStyle(Paint.Style.FILL);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    startX = clamp(event.getX(), imageBounds.left, imageBounds.right);
+                    startY = clamp(event.getY(), imageBounds.top, imageBounds.bottom);
+                    selection.set(startX, startY, startX, startY);
+                    dragging = true;
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_MOVE:
+                    if (dragging) {
+                        selection.set(Math.min(startX, event.getX()),
+                                Math.min(startY, event.getY()),
+                                Math.max(startX, event.getX()),
+                                Math.max(startY, event.getY()));
+                        selection.intersect(imageBounds);
+                        invalidate();
+                    }
+                    return true;
+                case MotionEvent.ACTION_UP:
+                    dragging = false;
+                    performClick();
+                    invalidate();
+                    return true;
+                case MotionEvent.ACTION_CANCEL:
+                    dragging = false;
+                    return true;
+                default:
+                    return true;
+            }
+        }
+
+        @Override
+        public boolean performClick() {
+            super.performClick();
+            return true;
+        }
+
+        android.graphics.Rect getCropRect() {
+            selected = true;
+            float scaleX = bitmap.getWidth() / imageBounds.width();
+            float scaleY = bitmap.getHeight() / imageBounds.height();
+            int left = Math.max(0, Math.round((selection.left - imageBounds.left) * scaleX));
+            int top = Math.max(0, Math.round((selection.top - imageBounds.top) * scaleY));
+            int right = Math.min(bitmap.getWidth(),
+                    Math.round((selection.right - imageBounds.left) * scaleX));
+            int bottom = Math.min(bitmap.getHeight(),
+                    Math.round((selection.bottom - imageBounds.top) * scaleY));
+            if (right - left < 16 || bottom - top < 16) {
+                return new android.graphics.Rect(0, 0, bitmap.getWidth(), bitmap.getHeight());
+            }
+            return new android.graphics.Rect(left, top, right, bottom);
+        }
+
+        void markSelected() {
+            selected = true;
+        }
+
+        boolean wasSelected() {
+            return selected;
+        }
+
+        private float clamp(float value, float minimum, float maximum) {
+            return Math.max(minimum, Math.min(maximum, value));
+        }
     }
 
     private static final class LineNumberEditText extends EditText {

@@ -56,8 +56,19 @@ reported source line. Toggle a breakpoint at the cursor and choose **Run to
 breakpoint** from **Debug**. **Step** replays from the start to the next line;
 it is not a state-preserving debugger.
 
+The **More** menu also provides case-insensitive find/next, exact replace,
+function outline and line navigation, a searchable offline API reference,
+editable local snippets, and editor font/contrast preferences. Projects can
+contain multiple named files; a script can load another file with
+`require("ModuleName")`, which runs that module once and caches its return
+value. The simulator includes a deliberately limited `TweenService` whose
+`Play()` applies goal properties immediately, plus a `RunService` that emits
+one simulated Heartbeat after script completion rather than running a real-time
+frame loop.
+
 Choose **Scan** in the editor toolbar to capture a photo or select an image,
-then review, replace, or insert recognized Luau.
+crop and straighten it, then review the recognized Luau with an OCR confidence
+score before replacing or inserting it.
 Recognition uses a bundled Tesseract language model and has no network or
 model-download dependency. For the strongest offline accuracy, photograph
 printed or clear handwritten code in good light, with the entire line of code

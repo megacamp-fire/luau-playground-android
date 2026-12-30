@@ -3,6 +3,7 @@ package org.devartaqua.luauplayground;
 import android.graphics.Color;
 import android.text.Spannable;
 import android.text.style.ForegroundColorSpan;
+import android.text.style.BackgroundColorSpan;
 import android.widget.EditText;
 
 import java.util.regex.Matcher;
@@ -25,10 +26,17 @@ final class SyntaxHighlighter {
     }
 
     static void apply(EditText editor) {
+        apply(editor, -1);
+    }
+
+    static void apply(EditText editor, int diagnosticLine) {
         Spannable text = editor.getText();
         int selectionStart = editor.getSelectionStart();
         int selectionEnd = editor.getSelectionEnd();
         for (ForegroundColorSpan span : text.getSpans(0, text.length(), ForegroundColorSpan.class)) {
+            text.removeSpan(span);
+        }
+        for (DiagnosticSpan span : text.getSpans(0, text.length(), DiagnosticSpan.class)) {
             text.removeSpan(span);
         }
         applyPattern(text, KEYWORDS, KEYWORD);
@@ -36,8 +44,31 @@ final class SyntaxHighlighter {
         applyPattern(text, STRINGS, STRING);
         applyPattern(text, COMMENTS, COMMENT);
         int length = text.length();
+        if (diagnosticLine > 0) {
+            int lineStart = 0;
+            for (int line = 1; line < diagnosticLine && lineStart < length; line++) {
+                int newline = text.toString().indexOf('\n', lineStart);
+                if (newline < 0) {
+                    lineStart = length;
+                    break;
+                }
+                lineStart = newline + 1;
+            }
+            int lineEnd = text.toString().indexOf('\n', lineStart);
+            if (lineEnd < 0) lineEnd = length;
+            if (lineStart < lineEnd) {
+                text.setSpan(new DiagnosticSpan(Color.rgb(85, 43, 42)),
+                        lineStart, lineEnd, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+        }
         if (selectionStart >= 0 && selectionEnd >= 0) {
             editor.setSelection(Math.min(selectionStart, length), Math.min(selectionEnd, length));
+        }
+    }
+
+    private static final class DiagnosticSpan extends BackgroundColorSpan {
+        DiagnosticSpan(int color) {
+            super(color);
         }
     }
 

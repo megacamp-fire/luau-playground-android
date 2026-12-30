@@ -107,6 +107,37 @@ void testParentingAndDestroy()
             "CFrame transform should be reflected in part scene data");
 }
 
+void testLocalModulesTweenAndRunService()
+{
+    const char* source =
+            "local helper = require('Helper')\n"
+            "assert(helper.value == 7)\n"
+            "assert(rawequal(helper, require('Helper')))\n"
+            "local part = Instance.new('Part', workspace)\n"
+            "local tween = TweenService:Create(part, TweenInfo.new(1), {\n"
+            "    Position = Vector3.new(4, 2, 1)\n"
+            "})\n"
+            "tween:Play()\n"
+            "assert(part.Position.X == 4)\n"
+            "assert(RunService:IsRunning() and RunService:IsServer())\n"
+            "RunService.Heartbeat:Connect(function(deltaTime)\n"
+            "    assert(deltaTime > 0)\n"
+            "    print('heartbeat-ok')\n"
+            "end)\n";
+    const std::vector<std::pair<std::string, std::string>> modules = {
+            {"Helper", "return { value = 7 }"}
+    };
+    playground::RunResult result = playground::runSource(source,
+            std::string(source).size(), {}, modules);
+    require(result.output.find("heartbeat-ok") != std::string::npos,
+            "RunService Heartbeat should dispatch connected callbacks");
+    require(result.parts.size() == 1
+            && near(result.parts[0].position[0], 4)
+            && near(result.parts[0].position[1], 2)
+            && near(result.parts[0].position[2], 1),
+            "TweenService should apply local target properties to the preview scene");
+}
+
 void testErrorsAndLimits()
 {
     const char* broken = "error('expected-test-error')";
@@ -147,6 +178,7 @@ int main()
 {
     testSceneAndApi();
     testParentingAndDestroy();
+    testLocalModulesTweenAndRunService();
     testErrorsAndLimits();
     std::cout << "All Luau playground engine tests passed.\n";
     return 0;

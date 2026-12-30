@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
@@ -16,7 +17,8 @@ std::string jsonNumber(float value)
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_devartaqua_luauplayground_LuauRunner_runNative(
-        JNIEnv* environment, jclass, jstring source, jintArray breakpointLines)
+        JNIEnv* environment, jclass, jstring source, jintArray breakpointLines,
+        jobjectArray moduleNames, jobjectArray moduleSources)
 {
     if (!source)
         return environment->NewStringUTF("Error: script is empty.");
@@ -33,8 +35,34 @@ Java_org_devartaqua_luauplayground_LuauRunner_runNative(
         environment->GetIntArrayRegion(breakpointLines, 0, count, values.data());
         breakpoints.assign(values.begin(), values.end());
     }
+    std::vector<std::pair<std::string, std::string>> modules;
+    if (moduleNames && moduleSources)
+    {
+        const jsize count = environment->GetArrayLength(moduleNames);
+        for (jsize index = 0; index < count; ++index)
+        {
+            auto name = static_cast<jstring>(environment->GetObjectArrayElement(
+                    moduleNames, index));
+            auto moduleSource = static_cast<jstring>(environment->GetObjectArrayElement(
+                    moduleSources, index));
+            if (!name || !moduleSource)
+            {
+                if (name) environment->DeleteLocalRef(name);
+                if (moduleSource) environment->DeleteLocalRef(moduleSource);
+                continue;
+            }
+            const char* nameChars = environment->GetStringUTFChars(name, nullptr);
+            const char* sourceChars = environment->GetStringUTFChars(moduleSource, nullptr);
+            if (nameChars && sourceChars)
+                modules.emplace_back(nameChars, sourceChars);
+            if (nameChars) environment->ReleaseStringUTFChars(name, nameChars);
+            if (sourceChars) environment->ReleaseStringUTFChars(moduleSource, sourceChars);
+            environment->DeleteLocalRef(name);
+            environment->DeleteLocalRef(moduleSource);
+        }
+    }
     const playground::RunResult result = playground::runSource(
-            sourceChars, environment->GetStringUTFLength(source), breakpoints);
+            sourceChars, environment->GetStringUTFLength(source), breakpoints, modules);
     environment->ReleaseStringUTFChars(source, sourceChars);
 
     std::string json = "{\"output\":\"";

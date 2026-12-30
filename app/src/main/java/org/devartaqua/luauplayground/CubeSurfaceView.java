@@ -101,6 +101,21 @@ final class CubeSurfaceView extends GLSurfaceView {
         requestRender();
     }
 
+    float[] getCameraState() {
+        return new float[]{yaw, pitch, distance, targetX, targetY, targetZ};
+    }
+
+    void setCameraState(float[] state) {
+        if (state == null || state.length != 6) return;
+        yaw = state[0];
+        pitch = state[1];
+        distance = Math.max(3.0f, Math.min(50.0f, state[2]));
+        targetX = state[3];
+        targetY = state[4];
+        targetZ = state[5];
+        updateCamera();
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         scaleDetector.onTouchEvent(event);

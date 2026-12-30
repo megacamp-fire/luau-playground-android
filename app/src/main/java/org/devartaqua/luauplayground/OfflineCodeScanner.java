@@ -6,6 +6,8 @@ import android.graphics.Canvas;
 import android.graphics.ColorMatrix;
 import android.graphics.ColorMatrixColorFilter;
 import android.graphics.Paint;
+import android.graphics.Rect;
+import android.graphics.Matrix;
 
 import com.googlecode.tesseract.android.TessBaseAPI;
 
@@ -16,8 +18,10 @@ import java.io.InputStream;
 
 final class OfflineCodeScanner {
     private static final String LANGUAGE = "eng";
+    private static final int OCR_ENGINE_LSTM_ONLY = 1;
 
-    static String scan(Context context, Bitmap source) throws IOException {
+    static ScanResult scan(Context context, Bitmap source, Rect crop, float rotationDegrees)
+            throws IOException {
         if (source == null) {
             throw new IOException("The selected image could not be decoded.");
         }
@@ -34,10 +38,20 @@ final class OfflineCodeScanner {
             copyAsset(context, "tessdata/" + trainedData.getName(), trainedData);
         }
 
-        Bitmap prepared = prepareForCodeRecognition(source);
+        Bitmap cropped = crop == null ? source : Bitmap.createBitmap(source,
+                crop.left, crop.top, crop.width(), crop.height());
+        Bitmap rotated = cropped;
+        if (Math.abs(rotationDegrees) > 0.1f) {
+            Matrix matrix = new Matrix();
+            matrix.postRotate(rotationDegrees);
+            rotated = Bitmap.createBitmap(cropped, 0, 0, cropped.getWidth(),
+                    cropped.getHeight(), matrix, true);
+        }
+        Bitmap prepared = prepareForCodeRecognition(rotated);
         TessBaseAPI api = new TessBaseAPI();
         try {
-            if (!api.init(context.getFilesDir().getAbsolutePath(), LANGUAGE)) {
+            if (!api.init(context.getFilesDir().getAbsolutePath(), LANGUAGE,
+                    OCR_ENGINE_LSTM_ONLY)) {
                 throw new IOException("The bundled offline OCR model could not be initialized.");
             }
             api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
@@ -47,12 +61,14 @@ final class OfflineCodeScanner {
             if (result == null || result.trim().isEmpty()) {
                 throw new IOException("No handwritten code was detected.");
             }
-            return normalizeCode(result);
+            return new ScanResult(normalizeCode(result), api.meanConfidence());
         } finally {
             api.end();
-            if (prepared != source) {
+            if (prepared != rotated) {
                 prepared.recycle();
             }
+            if (rotated != cropped) rotated.recycle();
+            if (cropped != source) cropped.recycle();
         }
     }
 
@@ -124,6 +140,16 @@ final class OfflineCodeScanner {
                 destination.delete();
             }
             throw error;
+        }
+
+        static final class ScanResult {
+            final String text;
+            final int confidence;
+
+            ScanResult(String text, int confidence) {
+                this.text = text;
+                this.confidence = confidence;
+            }
         }
     }
 }
