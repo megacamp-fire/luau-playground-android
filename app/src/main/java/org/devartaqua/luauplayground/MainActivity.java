@@ -556,27 +556,27 @@ public final class MainActivity extends Activity {
             projects.saveActiveScript(sourceEditor.getText().toString());
             projects.clearRecoveryDraft();
         }
+    }
 
-        private void restoreSceneCamera() {
-            android.content.SharedPreferences prefs = getSharedPreferences("scene_camera",
-                    MODE_PRIVATE);
-            float[] state = new float[6];
-            String[] keys = {"yaw", "pitch", "distance", "target_x", "target_y", "target_z"};
-            for (int index = 0; index < keys.length; index++) {
-                state[index] = prefs.getFloat(keys[index],
-                        new float[]{0.72f, 0.58f, 12f, 0f, 0f, 0f}[index]);
-            }
-            cubeView.setCameraState(state);
+    private void restoreSceneCamera() {
+        android.content.SharedPreferences prefs = getSharedPreferences("scene_camera",
+                MODE_PRIVATE);
+        float[] state = new float[6];
+        String[] keys = {"yaw", "pitch", "distance", "target_x", "target_y", "target_z"};
+        for (int index = 0; index < keys.length; index++) {
+            state[index] = prefs.getFloat(keys[index],
+                    new float[]{0.72f, 0.58f, 12f, 0f, 0f, 0f}[index]);
         }
+        cubeView.setCameraState(state);
+    }
 
-        private void saveSceneCamera() {
-            if (cubeView == null) return;
-            float[] state = cubeView.getCameraState();
-            getSharedPreferences("scene_camera", MODE_PRIVATE).edit()
-                    .putFloat("yaw", state[0]).putFloat("pitch", state[1])
-                    .putFloat("distance", state[2]).putFloat("target_x", state[3])
-                    .putFloat("target_y", state[4]).putFloat("target_z", state[5]).apply();
-        }
+    private void saveSceneCamera() {
+        if (cubeView == null) return;
+        float[] state = cubeView.getCameraState();
+        getSharedPreferences("scene_camera", MODE_PRIVATE).edit()
+                .putFloat("yaw", state[0]).putFloat("pitch", state[1])
+                .putFloat("distance", state[2]).putFloat("target_x", state[3])
+                .putFloat("target_y", state[4]).putFloat("target_z", state[5]).apply();
     }
 
     private void activateProject(String name) {
