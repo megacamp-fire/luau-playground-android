@@ -19,17 +19,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
-import android.content.SharedPreferences;
 import android.Manifest;
-import android.media.AudioManager;
-import android.media.AudioTrack;
-import android.media.AudioFormat;
-import android.graphics.Canvas;
-import android.graphics.LinearGradient;
-import android.graphics.Paint;
-import android.graphics.Path;
-import android.graphics.RadialGradient;
-import android.graphics.Shader;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -48,7 +38,6 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.ArrayAdapter;
-import android.widget.FrameLayout;
 
 import androidx.core.content.FileProvider;
 
@@ -440,12 +429,9 @@ public final class MainActivity extends Activity {
         root.addView(workspace, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         updateProjectTitle();
-        FrameLayout container = new FrameLayout(this);
-        container.addView(root);
-        setContentView(container);
+        setContentView(root);
         sourceEditor.setCursorListener(selection ->
                 updateLiveSuggestions(sourceEditor.getText(), selection));
-        showIntroCutscene(container);
     }
 
     private Button actionButton(String label) {
@@ -736,62 +722,6 @@ public final class MainActivity extends Activity {
     private void commitPendingHistory() {
         handler.removeCallbacks(commitHistory);
         commitHistory.run();
-    }
-
-    private void showIntroCutscene(FrameLayout container) {
-        SharedPreferences prefs = getSharedPreferences("luau_playground_intro", MODE_PRIVATE);
-        if (prefs.getBoolean("shown", false)) {
-            return;
-        }
-        prefs.edit().putBoolean("shown", true).apply();
-
-        IntroCutsceneView cutscene = new IntroCutsceneView(this,
-                () -> container.removeView(container.getChildAt(container.getChildCount() - 1)));
-        container.addView(cutscene, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        playIntroSound();
-    }
-
-    private void playIntroSound() {
-        AudioManager audio = (AudioManager) getSystemService(AUDIO_SERVICE);
-        if (audio == null || audio.getRingerMode() == AudioManager.RINGER_MODE_SILENT) {
-            return;
-        }
-        final int sampleRate = 22050;
-        final int sampleCount = sampleRate * 17 / 10;
-        short[] samples = new short[sampleCount];
-        for (int i = 0; i < sampleCount; i++) {
-            double t = i / (double) sampleRate;
-            double progress = t / (sampleCount / (double) sampleRate);
-            double envelope = Math.min(1.0, t * 4.0) * Math.max(0.0, 1.0 - progress);
-            double frequency = 180.0 + 520.0 * progress;
-            double sweep = Math.sin(2.0 * Math.PI * frequency * t);
-            double hitTime = Math.max(0.0, t - 1.28);
-            double impactEnvelope = t < 1.28 ? 0.0 : Math.exp(-hitTime * 15.0);
-            double impact = Math.sin(2.0 * Math.PI * (72.0 - hitTime * 18.0) * t)
-                    * impactEnvelope;
-            samples[i] = (short) (Short.MAX_VALUE * 0.18
-                    * (0.72 * sweep * envelope + 0.28 * impact));
-        }
-        AudioTrack track = null;
-        try {
-            track = new AudioTrack(AudioManager.STREAM_MUSIC, sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                    sampleCount * 2, AudioTrack.MODE_STATIC);
-            if (track.getState() != AudioTrack.STATE_INITIALIZED) {
-                track.release();
-                return;
-            }
-            track.write(samples, 0, samples.length);
-            track.setVolume(0.45f);
-            track.play();
-            AudioTrack playing = track;
-            handler.postDelayed(playing::release, 2000);
-        } catch (IllegalArgumentException error) {
-            if (track != null) {
-                track.release();
-            }
-        }
     }
 
     private void showToolsMenu(View anchor) {
@@ -1377,196 +1307,6 @@ public final class MainActivity extends Activity {
         handler.removeCallbacks(savePendingScript);
         runner.shutdownNow();
         super.onDestroy();
-    }
-
-    private static final class IntroCutsceneView extends View {
-        private static final long DURATION_MS = 4800;
-        private static final int ACCENT = Color.rgb(83, 216, 163);
-        private static final int BLUE = Color.rgb(92, 175, 255);
-
-        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final long startedAt = android.os.SystemClock.uptimeMillis();
-        private final Runnable finish;
-        private final Typeface face = Typeface.create("sans-serif-black", Typeface.BOLD);
-        private boolean finished;
-
-        IntroCutsceneView(Context context, Runnable finish) {
-            super(context);
-            this.finish = finish;
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null);
-            setOnClickListener(view -> finishNow());
-            setContentDescription("Luau Playground intro. Tap to skip.");
-            postInvalidate();
-        }
-
-        @Override
-        protected void onDraw(Canvas canvas) {
-            super.onDraw(canvas);
-            long elapsed = android.os.SystemClock.uptimeMillis() - startedAt;
-            float time = elapsed / 1000f;
-            float width = getWidth();
-            float height = getHeight();
-            float density = getResources().getDisplayMetrics().density;
-            drawBackdrop(canvas, width, height, density, time);
-
-            float enter = clamp((elapsed - 300) / 1550f);
-            float eased = 1f - (float) Math.pow(1f - enter, 3);
-            float bounce = elapsed > 1850 && elapsed < 2600
-                    ? (float) Math.sin((elapsed - 1850) / 750f * Math.PI) * 0.035f : 0f;
-            float textSize = Math.min(34f * density, (width - 36f * density) * 0.095f);
-            paint.setTypeface(face);
-            paint.setTextSize(textSize);
-            float luauWidth = paint.measureText("LUAU");
-            float playgroundWidth = paint.measureText("PLAYGROUND");
-            float gap = textSize * 0.42f;
-            float totalWidth = luauWidth + gap + playgroundWidth;
-            float centerX = width * 0.5f;
-            float baseline = height * 0.48f;
-            float targetLeft = centerX - totalWidth * 0.5f;
-            float targetRight = targetLeft + luauWidth + gap;
-            float startLeft = -luauWidth - density * 28f;
-            float startRight = width + density * 28f;
-            float left = startLeft + (targetLeft - startLeft) * eased;
-            float right = startRight + (targetRight - startRight) * eased;
-            float scale = 1f + bounce;
-            canvas.save();
-            canvas.scale(scale, scale, centerX, baseline);
-            drawWord(canvas, "LUAU", left, baseline, textSize, ACCENT, eased);
-            drawWord(canvas, "PLAYGROUND", right, baseline, textSize, BLUE, eased);
-            canvas.restore();
-
-            float reveal = clamp((elapsed - 1500) / 750f);
-            if (reveal > 0f) {
-                paint.clearShadowLayer();
-                paint.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-                paint.setTextSize(12f * density);
-                paint.setTextAlign(Paint.Align.CENTER);
-                paint.setColor(Color.argb((int) (210 * reveal), 184, 203, 218));
-                canvas.drawText("CODE  /  CREATE  /  PLAY", centerX,
-                        baseline + textSize * 1.25f, paint);
-
-                paint.setTextSize(10f * density);
-                paint.setColor(Color.argb((int) (140 * reveal), 139, 157, 172));
-                canvas.drawText("TAP TO SKIP", centerX, height - 34f * density, paint);
-            }
-            if (elapsed >= DURATION_MS) {
-                finishNow();
-                return;
-            }
-            postInvalidateDelayed(16);
-        }
-
-        private void drawBackdrop(Canvas canvas, float width, float height, float density,
-                                  float time) {
-            canvas.drawColor(Color.rgb(7, 12, 19));
-            paint.setShader(new RadialGradient(width * 0.5f, height * 0.48f,
-                    Math.max(width, height) * 0.63f,
-                    new int[]{Color.rgb(24, 53, 65), Color.rgb(10, 20, 30),
-                            Color.rgb(7, 12, 19)},
-                    new float[]{0f, 0.44f, 1f}, Shader.TileMode.CLAMP));
-            canvas.drawRect(0, 0, width, height, paint);
-            paint.setShader(null);
-
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(Math.max(1f, density));
-            paint.setColor(Color.argb(28, 83, 216, 163));
-            float horizon = height * 0.66f;
-            for (int i = 0; i <= 12; i++) {
-                float x = width * i / 12f;
-                canvas.drawLine(width * 0.5f, horizon, x, height, paint);
-            }
-            for (int i = 0; i < 10; i++) {
-                float amount = (i / 9f);
-                float y = horizon + (height - horizon) * amount * amount;
-                canvas.drawLine(0, y, width, y, paint);
-            }
-            paint.setStyle(Paint.Style.FILL);
-
-            float pulse = 0.5f + 0.5f * (float) Math.sin(time * 2.2f);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.5f * density);
-            paint.setColor(Color.argb(45 + (int) (35 * pulse), 83, 216, 163));
-            float radius = Math.min(width, height) * (0.16f + 0.012f * pulse);
-            canvas.drawCircle(width * 0.5f, height * 0.48f, radius, paint);
-            canvas.drawCircle(width * 0.5f, height * 0.48f, radius * 1.3f,
-                    paint);
-            paint.setStyle(Paint.Style.FILL);
-
-            for (int i = 0; i < 34; i++) {
-                float seed = i * 0.6180339f;
-                float x = (float) ((seed * width + Math.sin(time * 0.7f + i) * 18f * density)
-                        % width);
-                if (x < 0f) x += width;
-                float y = height * (0.12f + (i % 11) * 0.071f)
-                        + (float) Math.sin(time * 0.8f + i * 2.1f) * 8f * density;
-                int alpha = 55 + (int) (110 * (0.5f + 0.5f
-                        * Math.sin(time * 2f + i)));
-                paint.setColor(i % 3 == 0 ? Color.argb(alpha, 92, 175, 255)
-                        : Color.argb(alpha, 83, 216, 163));
-                float radiusPx = (i % 4 == 0 ? 2f : 1f) * density;
-                canvas.drawCircle(x, y, radiusPx, paint);
-            }
-
-            Path cube = new Path();
-            float cx = width * 0.5f;
-            float cy = height * 0.48f;
-            float size = Math.min(width, height) * 0.11f;
-            float drift = (float) Math.sin(time * 1.4f) * size * 0.1f;
-            cube.moveTo(cx, cy - size + drift);
-            cube.lineTo(cx + size, cy - size * 0.45f);
-            cube.lineTo(cx + size, cy + size * 0.55f);
-            cube.lineTo(cx, cy + size);
-            cube.lineTo(cx - size, cy + size * 0.55f);
-            cube.lineTo(cx - size, cy - size * 0.45f);
-            cube.close();
-            cube.moveTo(cx, cy - size + drift);
-            cube.lineTo(cx, cy + size);
-            cube.moveTo(cx - size, cy - size * 0.45f);
-            cube.lineTo(cx, cy);
-            cube.lineTo(cx + size, cy - size * 0.45f);
-            paint.setStyle(Paint.Style.STROKE);
-            paint.setStrokeWidth(1.2f * density);
-            paint.setColor(Color.argb(45, 83, 216, 163));
-            canvas.drawPath(cube, paint);
-            paint.setStyle(Paint.Style.FILL);
-        }
-
-        private void drawWord(Canvas canvas, String word, float x, float baseline,
-                              float size, int color, float progress) {
-            paint.setTypeface(face);
-            paint.setTextSize(size);
-            paint.setTextAlign(Paint.Align.LEFT);
-            paint.setShader(null);
-            paint.clearShadowLayer();
-            float depth = 1.4f * getResources().getDisplayMetrics().density;
-            for (int layer = 8; layer >= 1; layer--) {
-                paint.setColor(Color.argb((int) (24 + progress * 12), 9, 53, 53));
-                canvas.drawText(word, x + layer * depth, baseline + layer * depth, paint);
-            }
-            paint.setColor(color);
-            paint.setShadowLayer(size * 0.48f, 0f, 0f,
-                    Color.argb((int) (90 + progress * 110),
-                            Color.red(color), Color.green(color), Color.blue(color)));
-            canvas.drawText(word, x, baseline, paint);
-            paint.clearShadowLayer();
-            paint.setShader(new LinearGradient(x, baseline - size, x, baseline,
-                    new int[]{Color.WHITE, color, Color.rgb(
-                            Color.red(color) / 3, Color.green(color) / 2,
-                            Color.blue(color) / 2)},
-                    null, Shader.TileMode.CLAMP));
-            canvas.drawText(word, x, baseline, paint);
-            paint.setShader(null);
-        }
-
-        private void finishNow() {
-            if (finished) return;
-            finished = true;
-            finish.run();
-        }
-
-        private static float clamp(float value) {
-            return Math.max(0f, Math.min(1f, value));
-        }
     }
 
     private static final class LineNumberEditText extends EditText {

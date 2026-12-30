@@ -56,11 +56,8 @@ reported source line. Toggle a breakpoint at the cursor and choose **Run to
 breakpoint** from **Debug**. **Step** replays from the start to the next line;
 it is not a state-preserving debugger.
 
-On first launch, the app presents a short, fullscreen neon wordmark intro:
-**LUAU** and **PLAYGROUND** sweep together with extruded lettering, a glowing
-wireframe cube, particles, a perspective grid, and a synthesized impact sound.
-Tap to skip. Choose **Scan** in the editor toolbar to capture a photo or select
-an image, then review, replace, or insert recognized Luau.
+Choose **Scan** in the editor toolbar to capture a photo or select an image,
+then review, replace, or insert recognized Luau.
 Recognition uses a bundled Tesseract language model and has no network or
 model-download dependency. For the strongest offline accuracy, photograph
 printed or clear handwritten code in good light, with the entire line of code
