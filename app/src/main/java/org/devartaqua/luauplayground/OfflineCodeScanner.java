@@ -141,15 +141,15 @@ final class OfflineCodeScanner {
             }
             throw error;
         }
+    }
 
-        static final class ScanResult {
-            final String text;
-            final int confidence;
+    static final class ScanResult {
+        final String text;
+        final int confidence;
 
-            ScanResult(String text, int confidence) {
-                this.text = text;
-                this.confidence = confidence;
-            }
+        ScanResult(String text, int confidence) {
+            this.text = text;
+            this.confidence = confidence;
         }
     }
 }
