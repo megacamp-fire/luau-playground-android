@@ -6,4 +6,5 @@
     <item name="editor_suggestions" type="id" />
     <item name="scene_inspector" type="id" />
     <item name="workspace_layout" type="id" />
+    <item name="scan_code" type="id" />
 </resources>

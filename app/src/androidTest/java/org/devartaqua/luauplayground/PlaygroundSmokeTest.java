@@ -159,6 +159,7 @@ public final class PlaygroundSmokeTest {
             scenario.onActivity(activity -> {
                 assertNotNull(activity.findViewById(R.id.script_editor));
                 assertNotNull(activity.findViewById(R.id.scene_view));
+                assertNotNull(activity.findViewById(R.id.scan_code));
                 assertTrue(activity.findViewById(R.id.script_editor) instanceof EditText);
                 LinearLayout workspace = activity.findViewById(R.id.workspace_layout);
                 int expectedOrientation = activity.getResources().getConfiguration().screenWidthDp

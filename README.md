@@ -56,6 +56,14 @@ reported source line. Toggle a breakpoint at the cursor and choose **Run to
 breakpoint** from **Debug**. **Step** replays from the start to the next line;
 it is not a state-preserving debugger.
 
+On first launch, the app presents a short in-app introduction matching the
+existing dark playground UI. Choose **Scan** in the editor toolbar to capture a
+photo or select an image, then review, replace, or insert recognized Luau.
+Recognition uses a bundled Tesseract language model and has no network or
+model-download dependency. For the strongest offline accuracy, photograph
+printed or clear handwritten code in good light, with the entire line of code
+visible and a plain background.
+
 The interface uses a compact stacked workspace on phones and a side-by-side
 editor/preview layout on wide screens. Rotating the device reflows the
 workspace, and the app icon and touch controls use Android 5-compatible

@@ -11,10 +11,16 @@ import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.MediaStore;
+import android.content.SharedPreferences;
+import android.Manifest;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -33,6 +39,9 @@ import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.ArrayAdapter;
+import android.widget.FrameLayout;
+
+import androidx.core.content.FileProvider;
 
 import org.json.JSONException;
 
@@ -41,6 +50,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -62,7 +73,12 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_EXPORT = 101;
     private static final int REQUEST_IMPORT_BUNDLE = 102;
     private static final int REQUEST_EXPORT_BUNDLE = 103;
+    private static final int REQUEST_SCAN_CAMERA = 104;
+    private static final int REQUEST_SCAN_GALLERY = 105;
+    private static final int REQUEST_CAMERA_PERMISSION = 106;
     private static final int MAX_IMPORT_BYTES = 256 * 1024;
+    private static final int MAX_SCAN_IMAGE_BYTES = 20 * 1024 * 1024;
+    private static final String STATE_SCAN_CAMERA_URI = "scan_camera_uri";
     private static final String DEFAULT_SOURCE =
             "local left = Instance.new(\"Part\")\n"
                     + "left.Name = \"Green block\"\n"
@@ -132,6 +148,7 @@ public final class MainActivity extends Activity {
     private int selectedPart = -1;
     private float[] currentScene = new float[0];
     private final Set<Integer> breakpoints = new LinkedHashSet<>();
+    private Uri scanCameraUri;
     private final Runnable commitHistory = () -> {
         if (sourceEditor != null) {
             undoHistory.record(sourceEditor.getText().toString());
@@ -161,6 +178,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null && state.containsKey(STATE_SCAN_CAMERA_URI)) {
+            scanCameraUri = Uri.parse(state.getString(STATE_SCAN_CAMERA_URI));
+        }
         getWindow().setStatusBarColor(COLOR_BACKGROUND);
         getWindow().setNavigationBarColor(COLOR_BACKGROUND);
         projects = new ProjectStore(this, DEFAULT_SOURCE);
@@ -169,6 +189,14 @@ public final class MainActivity extends Activity {
         buildInterface();
         if (pendingRecovery != null) {
             showRecoveryPrompt();
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        if (scanCameraUri != null) {
+            state.putString(STATE_SCAN_CAMERA_URI, scanCameraUri.toString());
         }
     }
 
@@ -241,6 +269,10 @@ public final class MainActivity extends Activity {
         Button completeButton = smallButton("API");
         completeButton.setOnClickListener(this::showCompletions);
         editorLabelRow.addView(completeButton);
+        Button scanButton = smallButton("Scan");
+        scanButton.setId(R.id.scan_code);
+        scanButton.setOnClickListener(this::showScanMenu);
+        editorLabelRow.addView(scanButton);
         Button examplesButton = smallButton("Examples");
         LinearLayout.LayoutParams examplesParams = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, dp(30));
@@ -399,9 +431,12 @@ public final class MainActivity extends Activity {
         root.addView(workspace, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
         updateProjectTitle();
-        setContentView(root);
+        FrameLayout container = new FrameLayout(this);
+        container.addView(root);
+        setContentView(container);
         sourceEditor.setCursorListener(selection ->
                 updateLiveSuggestions(sourceEditor.getText(), selection));
+        showIntroCutscene(container);
     }
 
     private Button actionButton(String label) {
@@ -694,8 +729,99 @@ public final class MainActivity extends Activity {
         commitHistory.run();
     }
 
+    private void showIntroCutscene(FrameLayout container) {
+        SharedPreferences prefs = getSharedPreferences("luau_playground_intro", MODE_PRIVATE);
+        if (prefs.getBoolean("shown", false)) {
+            return;
+        }
+        prefs.edit().putBoolean("shown", true).apply();
+
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setBackgroundColor(COLOR_BACKGROUND);
+        overlay.setClickable(true);
+        overlay.setFocusable(true);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(28), dp(24), dp(28), dp(24));
+        card.setBackground(roundedBackground(COLOR_SURFACE, dp(22)));
+
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.ic_launcher);
+        LinearLayout.LayoutParams logoParams =
+                new LinearLayout.LayoutParams(dp(88), dp(88));
+        logoParams.bottomMargin = dp(20);
+        card.addView(logo, logoParams);
+
+        TextView title = new TextView(this);
+        title.setTextColor(COLOR_TEXT);
+        title.setTextSize(24);
+        title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        title.setGravity(Gravity.CENTER);
+        card.addView(title);
+
+        TextView detail = new TextView(this);
+        detail.setTextColor(COLOR_MUTED);
+        detail.setTextSize(15);
+        detail.setGravity(Gravity.CENTER);
+        detail.setPadding(0, dp(10), 0, dp(8));
+        card.addView(detail);
+
+        Button skip = smallButton("Skip");
+        skip.setTextColor(COLOR_MUTED);
+        LinearLayout.LayoutParams skipParams =
+                new LinearLayout.LayoutParams(dp(88), dp(38));
+        skipParams.topMargin = dp(12);
+        card.addView(skip, skipParams);
+
+        FrameLayout.LayoutParams cardParams =
+                new FrameLayout.LayoutParams(dp(280),
+                        FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        overlay.addView(card, cardParams);
+        container.addView(overlay,
+                new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT));
+
+        final String[] titles = {"Luau Playground", "Write. Run. Preview.", "Scan handwritten code"};
+        final String[] details = {
+                "A local Luau workspace built for Android.",
+                "Edit scripts, run them locally, and inspect the 3D preview.",
+                "Use your camera or a photo. OCR stays offline on this device."
+        };
+        int[] slide = {0};
+        final Runnable[] advance = new Runnable[1];
+        advance[0] = new Runnable() {
+            @Override
+            public void run() {
+                if (slide[0] >= titles.length) {
+                    container.removeView(overlay);
+                    return;
+                }
+                title.setText(titles[slide[0]]);
+                detail.setText(details[slide[0]]);
+                card.setAlpha(0f);
+                card.setScaleX(0.96f);
+                card.setScaleY(0.96f);
+                card.animate().alpha(1f).scaleX(1f).scaleY(1f)
+                        .setDuration(240).start();
+                slide[0]++;
+                handler.postDelayed(advance[0], slide[0] == titles.length ? 2800 : 2200);
+            }
+        };
+        skip.setOnClickListener(view -> {
+            handler.removeCallbacks(advance[0]);
+            container.removeView(overlay);
+        });
+        advance[0].run();
+    }
+
     private void showToolsMenu(View anchor) {
         PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Scan handwritten code").setOnMenuItemClickListener(item -> {
+            showScanMenu(anchor);
+            return true;
+        });
         menu.getMenu().add("Copy output").setOnMenuItemClickListener(item -> {
             copyOutput();
             return true;
@@ -713,6 +839,146 @@ public final class MainActivity extends Activity {
             return true;
         });
         menu.show();
+    }
+
+    private void showScanMenu(View anchor) {
+        PopupMenu menu = new PopupMenu(this, anchor);
+        menu.getMenu().add("Take photo").setOnMenuItemClickListener(item -> {
+            startHandwritingCamera();
+            return true;
+        });
+        menu.getMenu().add("Choose image").setOnMenuItemClickListener(item -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            startActivityForResult(intent, REQUEST_SCAN_GALLERY);
+            return true;
+        });
+        menu.show();
+    }
+
+    private void startHandwritingCamera() {
+        if (Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(Manifest.permission.CAMERA)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.CAMERA},
+                    REQUEST_CAMERA_PERMISSION);
+            return;
+        }
+        launchHandwritingCamera();
+    }
+
+    private void launchHandwritingCamera() {
+        try {
+            File photo = new File(getCacheDir(), "handwriting-code-" + System.currentTimeMillis() + ".jpg");
+            scanCameraUri = FileProvider.getUriForFile(this,
+                    getPackageName() + ".fileprovider", photo);
+            Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            intent.putExtra(MediaStore.EXTRA_OUTPUT, scanCameraUri);
+            intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(intent, REQUEST_SCAN_CAMERA);
+        } catch (Exception error) {
+            Toast.makeText(this, "Camera could not be opened: " + error.getMessage(),
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void processScannedImage(Uri uri) {
+        Toast.makeText(this, "Recognizing handwriting offline...", Toast.LENGTH_SHORT).show();
+        runner.execute(() -> {
+            try (InputStream input = getContentResolver().openInputStream(uri)) {
+                if (input == null) {
+                    throw new IOException("The selected image could not be opened.");
+                }
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                byte[] bytes = readAll(input, MAX_SCAN_IMAGE_BYTES);
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+                BitmapFactory.Options options = new BitmapFactory.Options();
+                options.inPreferredConfig = Bitmap.Config.ARGB_8888;
+                int maxDimension = 3200;
+                int largest = Math.max(bounds.outWidth, bounds.outHeight);
+                int sample = 1;
+                while (largest / sample > maxDimension) {
+                    sample *= 2;
+                }
+                options.inSampleSize = sample;
+                Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                String code = OfflineCodeScanner.scan(this, bitmap);
+                if (bitmap != null) {
+                    bitmap.recycle();
+                }
+                handler.post(() -> showScannedCodeReview(code));
+            } catch (Exception error) {
+                handler.post(() -> Toast.makeText(this,
+                        "Handwriting scan failed: " + error.getMessage(),
+                        Toast.LENGTH_LONG).show());
+            }
+        });
+    }
+
+    private byte[] readAll(InputStream input, int maxBytes) throws IOException {
+        java.io.ByteArrayOutputStream output = new java.io.ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = input.read(buffer)) != -1) {
+            if (output.size() + read > maxBytes) {
+                throw new IOException("The selected image exceeds 20 MB.");
+            }
+            output.write(buffer, 0, read);
+        }
+        return output.toByteArray();
+    }
+
+    private void showScannedCodeReview(String code) {
+        EditText review = new EditText(this);
+        review.setText(code);
+        review.setSelection(review.length());
+        review.setTypeface(Typeface.MONOSPACE);
+        review.setTextSize(13);
+        review.setTextColor(COLOR_TEXT);
+        review.setBackground(roundedBackground(COLOR_EDITOR, dp(10)));
+        review.setPadding(dp(10), dp(10), dp(10), dp(10));
+        review.setMinHeight(dp(180));
+        review.setHorizontallyScrolling(true);
+        review.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+
+        new AlertDialog.Builder(this)
+                .setTitle("Review scanned code")
+                .setMessage("Check and edit the text before adding it to the editor.")
+                .setView(review)
+                .setNegativeButton("Cancel", null)
+                .setNeutralButton("Insert", (dialog, which) -> insertScannedCode(
+                        review.getText().toString()))
+                .setPositiveButton("Replace", (dialog, which) -> replaceScannedCode(
+                        review.getText().toString()))
+                .show();
+    }
+
+    private void replaceScannedCode(String code) {
+        handler.removeCallbacks(commitHistory);
+        beforeEdit = null;
+        loadingProject = true;
+        sourceEditor.setText(code);
+        sourceEditor.setSelection(sourceEditor.length());
+        loadingProject = false;
+        saveCurrentScript();
+        undoHistory.reset(code);
+        breakpoints.clear();
+        updateLineNumbers();
+        Toast.makeText(this, "Scanned code added", Toast.LENGTH_SHORT).show();
+    }
+
+    private void insertScannedCode(String code) {
+        int start = sourceEditor.getSelectionStart();
+        int end = sourceEditor.getSelectionEnd();
+        sourceEditor.getText().replace(start, end, code);
+        sourceEditor.setSelection(start + code.length());
+        saveCurrentScript();
+        Toast.makeText(this, "Scanned code inserted", Toast.LENGTH_SHORT).show();
     }
 
     private void showDebugMenu(View anchor) {
@@ -953,8 +1219,35 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_CAMERA_PERMISSION) {
+            if (grantResults.length > 0
+                    && grantResults[0] == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                launchHandwritingCamera();
+            } else {
+                Toast.makeText(this, "Camera permission is needed for a photo scan.",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_SCAN_CAMERA) {
+            if (resultCode == RESULT_OK && scanCameraUri != null) {
+                processScannedImage(scanCameraUri);
+            }
+            return;
+        }
+        if (requestCode == REQUEST_SCAN_GALLERY) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                processScannedImage(data.getData());
+            }
+            return;
+        }
         if (resultCode != RESULT_OK || data == null || data.getData() == null) {
             return;
         }
